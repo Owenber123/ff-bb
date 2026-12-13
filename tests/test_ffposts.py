@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 import ffposts
-from conftest import LEAGUE_ID, FakeSession, build_routes
+from conftest import LEAGUE_ID, RESEARCH_1, FakeSession, build_routes, research_route
 from ffleague import load_view
 from sleeper import SleeperClient
 
@@ -318,6 +318,98 @@ def test_worst_bench_swap_without_player_data(tmp_path):
     # Positions are unknown, so eligibility cannot be judged; claiming a swap
     # would be a guess.
     assert ffposts.worst_bench_swap(view, 1) is None
+
+
+# ---------------------------------------------------------------------------
+# best call
+# ---------------------------------------------------------------------------
+
+
+def _with_week1(routes, starters, points, research):
+    """Week 1 with a single one-sided pairing, for isolating best_call cases."""
+    routes[f"/league/{LEAGUE_ID}/matchups/1"] = [
+        {"roster_id": 1, "matchup_id": 1, "points": sum(points),
+         "starters": starters, "starters_points": points,
+         "players_points": dict(zip(starters, points))},
+        {"roster_id": 2, "matchup_id": 1, "points": 1.0,
+         "starters": ["200"], "starters_points": [1.0], "players_points": {"200": 1.0}},
+    ]
+    routes[research_route(1)] = research
+    return routes
+
+
+def test_best_call_weighs_points_against_start_rate(live):
+    call = ffposts.best_call(live, 1)
+    assert call is not None
+    # Mahomes 50.0 at 40% started (30.0) beats Lamar's 70.0 at 95% (3.5):
+    # the most points is not the best call.
+    assert call.manager_name == "bru32"
+    assert call.player == "P. Mahomes"
+    assert call.points == pytest.approx(50.0)
+    assert call.started_pct == pytest.approx(40.0)
+    assert call.score == pytest.approx(30.0)
+
+
+def test_recap_puts_best_call_under_worst_call(live):
+    text = ffposts.build_recap(live, 1)
+    assert "Best call" in text
+    assert "P. Mahomes 50.0" in text
+    assert "40% started" in text
+    assert text.index("Worst call") < text.index("Best call")
+
+
+def test_best_call_ignores_a_low_scorer_however_rare(tmp_path):
+    routes = _with_week1(build_routes(), ["100", "101"], [14.9, 20.0],
+                         {"100": {"started": 1.0}, "101": {"started": 50.0}})
+    call = ffposts.best_call(_view(tmp_path, routes), 1)
+    # 14.9 at 1% would score 14.8 against 10.0, but it is under the floor.
+    assert call is not None
+    assert call.player == "B. Robinson"
+
+
+def test_best_call_excludes_defenses(tmp_path):
+    routes = _with_week1(build_routes(), ["PHI", "101"], [30.0, 20.0],
+                         {"PHI": {"started": 2.0}, "101": {"started": 50.0}})
+    call = ffposts.best_call(_view(tmp_path, routes), 1)
+    assert call is not None
+    assert call.player == "B. Robinson"
+
+
+def test_best_call_skips_players_with_no_start_rate(tmp_path):
+    routes = _with_week1(build_routes(), ["100", "101"], [40.0, 20.0],
+                         {"101": {"started": 50.0}})
+    call = ffposts.best_call(_view(tmp_path, routes), 1)
+    assert call is not None
+    assert call.player == "B. Robinson"
+
+
+def test_recap_survives_the_start_rate_endpoint_disappearing(tmp_path):
+    routes = build_routes()
+    routes[research_route(1)] = 404
+    view = _view(tmp_path, routes)
+    assert ffposts.best_call(view, 1) is None
+    text = ffposts.build_recap(view, 1)
+    assert "Worst call" in text
+    assert "Best call" not in text
+
+
+def test_best_call_without_player_data(tmp_path):
+    client = SleeperClient(tmp_path / "d", session=FakeSession(build_routes()))
+    assert ffposts.best_call(load_view(client, LEAGUE_ID), 1) is None
+
+
+def test_finished_week_start_rates_persist_to_disk(tmp_path):
+    session = FakeSession(build_routes())
+    SleeperClient(tmp_path / "d", session=session).research("2025", 1, final=True)
+    # A fresh client (a restart) with Sleeper down still has the week.
+    session.fail = True
+    again = SleeperClient(tmp_path / "d", session=session)
+    assert again.research("2025", 1, final=True) == RESEARCH_1
+
+
+def test_started_label_never_says_zero_percent():
+    assert ffposts._started_label(0.4) == "<1% started"
+    assert ffposts._started_label(26.4) == "26% started"
 
 
 # ---------------------------------------------------------------------------

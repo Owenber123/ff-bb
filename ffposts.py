@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from ffformat import DOT, MAX_LINE, SCORE_SEP, fit, pts, score_line, short_name
 from ffleague import SLOT_ELIGIBILITY, LeagueView, Side
 from logging_setup import get_logger
-from sleeper import is_empty_slot
+from sleeper import SleeperError, is_empty_slot
 
 log = get_logger(__name__)
 
@@ -129,6 +129,80 @@ def worst_bench_swap(view: LeagueView, week: int) -> BenchSwap | None:
                         started_points=started_points,
                     )
     return best
+
+
+BEST_CALL_POSITIONS = frozenset({"QB", "RB", "WR", "TE"})
+BEST_CALL_MIN_POINTS = 15.0
+
+
+@dataclass
+class BestCall:
+    """The starter who paid off most against how few people started him."""
+
+    manager_name: str
+    player: str
+    points: float
+    started_pct: float
+
+    @property
+    def score(self) -> float:
+        return self.points * (1.0 - self.started_pct / 100.0)
+
+
+def best_call(view: LeagueView, week: int) -> BestCall | None:
+    """Highest ``points × (1 − start%)`` among this league's starters.
+
+    Start % is Sleeper-wide (redraft leagues), not this league's twelve teams,
+    which is too small a sample to mean anything. DEF and K are excluded: a
+    defense nobody starts wins any week it returns a fumble for a touchdown,
+    which is luck rather than a call. The points floor keeps a 9-point dart
+    throw at 3% started from beating a real performance.
+
+    ``None`` when the start-rate endpoint is unavailable -- it is undocumented,
+    so the recap must survive it disappearing.
+    """
+    client = view.client
+    if not client.players(allow_fetch=False):
+        return None
+    if view.season_type not in ("regular", ""):
+        return None
+    try:
+        research = client.research(view.season, week, final=view.is_week_final(week))
+    except SleeperError as exc:
+        log.warning(
+            "no start percentages; leaving Best call out",
+            extra={"fields": {"week": week, "error": str(exc)}},
+        )
+        return None
+    if not research:
+        return None
+
+    matchups, _, _ = view.matchups(week)
+    best: BestCall | None = None
+    for matchup in matchups:
+        for side in matchup.sides:
+            for _slot, player_id, points in _lineup_slots(view, side):
+                if points < BEST_CALL_MIN_POINTS:
+                    continue
+                position = str(client.player_meta(player_id).get("position") or "")
+                if position not in BEST_CALL_POSITIONS:
+                    continue
+                started = (research.get(player_id) or {}).get("started")
+                if not isinstance(started, (int, float)):
+                    continue  # unknown start rate: not a call we can judge
+                candidate = BestCall(
+                    manager_name=side.name,
+                    player=client.player_name(player_id, short=True),
+                    points=points,
+                    started_pct=float(started),
+                )
+                if best is None or candidate.score > best.score:
+                    best = candidate
+    return best
+
+
+def _started_label(pct: float) -> str:
+    return "<1% started" if pct < 1 else f"{pct:.0f}% started"
 
 
 def _scored_matchups(view: LeagueView, week: int) -> list:
@@ -245,7 +319,7 @@ def build_sunday_update(view: LeagueView, week: int | None = None) -> str | None
 
 
 def build_recap(view: LeagueView, week: int | None = None) -> str | None:
-    """Final scores, the superlatives, and the week's worst decision."""
+    """Final scores, the superlatives, and the week's worst and best calls."""
     week = view.week if week is None else week
     try:
         scored = _scored_matchups(view, week)
@@ -294,6 +368,13 @@ def build_recap(view: LeagueView, week: int | None = None) -> str | None:
         lines.append(f"started {swap.started} {pts(swap.started_points)}")
         lines.append(f"over {swap.benched} {pts(swap.benched_points)}")
         lines.append(f"−{pts(swap.gap)}")
+
+    call = best_call(view, week)
+    if call is not None:
+        lines.append("")
+        lines.append(f"🎯 Best call{DOT}{short_name(call.manager_name)}")
+        lines.append(f"{call.player} {pts(call.points)}")
+        lines.append(_started_label(call.started_pct))
     return fit(lines)
 
 
