@@ -29,6 +29,12 @@ Two things are not in the documented v1 API and are handled specially:
       the only way to answer ``!bye``. A team is on bye in week N if it does
       not appear as home or away in any non-cancelled week-N game. Everything
       that uses it degrades to "bye data unavailable" if it ever disappears.
+
+  ``https://api.sleeper.app/players/nfl/research/regular/<season>/<week>``
+      Also undocumented: the app's own "% started / % rostered" figures,
+      across all Sleeper leagues, as ``{player_id: {owned, started}}``.
+      ``league_type=1`` is the redraft population. Only the recap's Best call
+      reads it, and that line is simply left out if it ever disappears.
 """
 
 from __future__ import annotations
@@ -68,6 +74,10 @@ TTL_SCHEDULE = 86400.0 * 3
 # means posting a "week recap" during the fourth quarter. ~30KB every 5 min.
 TTL_SCHEDULE_LIVE = 300.0
 TTL_USER_LOOKUP = 3600.0
+# Start percentages settle once the week's games lock; an hour is plenty.
+TTL_RESEARCH = 3600.0
+# league_type on the research endpoint: 1 is the redraft population.
+RESEARCH_LEAGUE_TYPE = 1
 
 # Game statuses on the schedule endpoint. Anything that is not pre_game has
 # kicked off, which is the only distinction the scheduler actually needs -- so
@@ -404,6 +414,34 @@ class SleeperClient:
             lambda: self._get_json(f"{API_BASE}/user/{user_id}/leagues/nfl/{season}"),
         )
         return entry.value if isinstance(entry.value, list) else []
+
+    def research(self, season: str, week: int, *, final: bool = False) -> dict[str, dict]:
+        """Sleeper-wide ``{player_id: {"owned": %, "started": %}}`` for one week.
+
+        Undocumented; see module docstring. ``final=True`` persists the answer
+        to disk, as for matchups -- a finished week's start rates do not move.
+        Raises :class:`SleeperError` when there is nothing usable.
+        """
+        key = f"research/{season}/{week}"
+        name = f"research_{season}_{week}.json"
+        if final:
+            entry = self._peek(key)
+            if entry is not None and not entry.stale:
+                return entry.value or {}
+            disk = self._read_disk(name)
+            if disk is not None:
+                self._store(key, Cached(value=disk[0], fetched_at=disk[1]))
+                return disk[0] or {}
+
+        url = (
+            f"{ROOT_BASE}/players/nfl/research/regular/{season}/{week}"
+            f"?league_type={RESEARCH_LEAGUE_TYPE}"
+        )
+        entry = self._cached(key, TTL_RESEARCH, lambda: self._get_json(url))
+        value = entry.value if isinstance(entry.value, dict) else {}
+        if final and value and not entry.stale:
+            self._write_disk(name, value)
+        return value
 
     # -- schedule / byes -----------------------------------------------------
 

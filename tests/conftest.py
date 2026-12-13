@@ -239,6 +239,29 @@ TRANSACTIONS_4 = [
      "settings": {}},
 ]
 
+# Sleeper-wide start rates (the undocumented research endpoint) for week 1.
+# Points x (1 - started%) over the week-1 starters: Mahomes 50.0 at 40% is
+# 30.0, ahead of Gibbs (30.0 at 40% = 18.0) and Lamar (70.0 at 95% = 3.5).
+RESEARCH_1 = {
+    "100": {"owned": 99.9, "started": 90.0},
+    "101": {"owned": 99.9, "started": 95.0},
+    "102": {"owned": 99.9, "started": 97.0},
+    "103": {"owned": 99.0, "started": 80.0},
+    "200": {"owned": 99.0, "started": 85.0},
+    "201": {"owned": 98.0, "started": 50.0},
+    "202": {"owned": 99.0, "started": 90.0},
+    "203": {"owned": 80.0, "started": 30.0},
+    "300": {"owned": 99.0, "started": 40.0},
+    "301": {"owned": 95.0, "started": 40.0},
+    "400": {"owned": 99.9, "started": 95.0},
+    "401": {"owned": 99.0, "started": 70.0},
+}
+
+
+def research_route(week: int) -> str:
+    return f"/players/nfl/research/regular/2025/{week}?league_type=1"
+
+
 STATE = {"week": 4, "season": "2025", "season_type": "regular", "display_week": 4}
 
 
@@ -252,6 +275,7 @@ def build_routes(**overrides) -> dict[str, object]:
         "/players/nfl": PLAYERS,
         "/schedule/nfl/regular/2025": SCHEDULE_2025,
         f"/league/{LEAGUE_ID}/transactions/4": TRANSACTIONS_4,
+        research_route(1): RESEARCH_1,
     }
     for week, rows in MATCHUPS.items():
         routes[f"/league/{LEAGUE_ID}/matchups/{week}"] = rows
